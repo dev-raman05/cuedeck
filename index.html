@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CueDeck — Live Theatre Sound Desk</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- Start overlay to unlock Web Audio API on first user gesture -->
+  <div id="start-overlay" class="start-overlay" role="dialog" aria-modal="true" aria-label="Start audio engine">
+    <div class="start-card">
+      <div class="start-badge">CUEDECK</div>
+      <h1>Live Theatre Sound Desk</h1>
+      <p>Keyboard-triggered music, smooth fades, SFX &amp; live effects.<br>Runs 100% offline with saved shows.</p>
+      <button id="start-btn" type="button" class="btn-start">Start "My Show"</button>
+      <div id="start-shows" class="start-shows hidden">
+        <div class="start-shows-heading">Or open a show:</div>
+        <div id="start-shows-list" class="start-shows-list"></div>
+      </div>
+      <div class="start-hint">Tip: Press any key or click Start to unlock the audio engine.</div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Top Control Bar -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="status-dot" id="engine-dot" title="Audio engine status"></span>
+        <span class="brand-name">CueDeck</span>
+        <button id="show-switcher-btn" type="button" class="show-switcher-btn" title="Open Show Library (Ctrl/Cmd+O)">
+          <span class="show-switcher-icon" aria-hidden="true">📁</span>
+          <span id="show-switcher-name">My Show</span>
+          <span class="show-switcher-caret" aria-hidden="true">▾</span>
+        </button>
+        <button id="save-as-btn" type="button" class="btn-save-as edit-only" title="Duplicate current show under a new name (Ctrl/Cmd+Shift+S)">
+          Save As…
+        </button>
+        <span id="save-status" class="save-status saved" title="All changes auto-save locally">Saved ✓</span>
+      </div>
+
+      <div class="topbar-controls">
+        <!-- Master Volume -->
+        <div class="ctrl-group ctrl-master">
+          <label for="master-vol">Master <span id="master-vol-val" class="ctrl-val">100%</span></label>
+          <input id="master-vol" type="range" min="0" max="1" step="0.01" value="1">
+        </div>
+
+        <!-- Global Fade In (prominent) -->
+        <div class="ctrl-group ctrl-fade ctrl-fade-in">
+          <div class="ctrl-label-row">
+            <label for="global-fade-in-num">Fade In (s)</label>
+            <input id="global-fade-in-num" type="number" min="0" max="60" step="0.1" value="3" class="fade-num">
+          </div>
+          <input id="global-fade-in-range" type="range" min="0" max="60" step="0.1" value="3">
+        </div>
+
+        <!-- Global Fade Out (prominent) -->
+        <div class="ctrl-group ctrl-fade ctrl-fade-out">
+          <div class="ctrl-label-row">
+            <label for="global-fade-out-num">Fade Out (s)</label>
+            <input id="global-fade-out-num" type="number" min="0" max="60" step="0.1" value="3" class="fade-num">
+          </div>
+          <input id="global-fade-out-range" type="range" min="0" max="60" step="0.1" value="3">
+        </div>
+
+        <!-- FX Fade -->
+        <div class="ctrl-group ctrl-compact">
+          <label for="fx-fade-num">FX Fade (s)</label>
+          <input id="fx-fade-num" type="number" min="0" max="15" step="0.1" value="1" class="fade-num">
+        </div>
+
+        <!-- Duck Level -->
+        <div class="ctrl-group ctrl-compact">
+          <label for="duck-level">Duck <span id="duck-level-val" class="ctrl-val">35%</span></label>
+          <input id="duck-level" type="range" min="0" max="1" step="0.01" value="0.35">
+        </div>
+
+        <!-- Auto-crossfade -->
+        <label class="toggle-chip" title="Starting a music cue fades out and pauses any other playing music">
+          <input id="auto-crossfade" type="checkbox" checked>
+          <span>Auto-Crossfade</span>
+        </label>
+
+        <!-- Show Mode -->
+        <label class="toggle-chip toggle-show-mode" title="Lock editing controls during a live performance">
+          <input id="show-mode" type="checkbox">
+          <span>Show Mode</span>
+        </label>
+
+        <!-- Panic Stop Button -->
+        <button id="panic-btn" type="button" class="btn-panic" title="Fade out everything (Esc). Press twice quickly for hard stop.">
+          Stop All <kbd>Esc</kbd>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Two-Column Deck -->
+    <main class="deck">
+      <!-- Left Column: Music Cues -->
+      <section class="column column-music" id="music-dropzone" aria-label="Music Cues">
+        <div class="column-header">
+          <div class="column-title-wrap">
+            <h2>Music Cues</h2>
+            <span class="column-count" id="music-count">0</span>
+          </div>
+          <div class="column-actions edit-only">
+            <input id="music-file-input" type="file" accept="audio/*" multiple hidden>
+            <button id="add-music-btn" type="button" class="btn-add btn-add-music">+ Add Music</button>
+          </div>
+        </div>
+        <div id="music-list" class="cue-list"></div>
+      </section>
+
+      <!-- Right Column: FX Panel + SFX Cues -->
+      <section class="column column-sfx" id="sfx-dropzone" aria-label="SFX and Effects">
+        <!-- Live FX Panel -->
+        <div class="fx-panel">
+          <div class="fx-panel-header">
+            <h2>Live Effects</h2>
+            <span class="fx-hint">Applies smoothly over FX Fade time</span>
+          </div>
+          <div id="fx-pads" class="fx-pads"></div>
+        </div>
+
+        <div class="column-header sfx-header">
+          <div class="column-title-wrap">
+            <h2>SFX &amp; Ambience</h2>
+            <span class="column-count" id="sfx-count">0</span>
+          </div>
+          <div class="column-actions edit-only">
+            <input id="sfx-file-input" type="file" accept="audio/*" multiple hidden>
+            <button id="add-sfx-btn" type="button" class="btn-add btn-add-sfx">+ Add SFX</button>
+          </div>
+        </div>
+        <div id="sfx-list" class="cue-list"></div>
+      </section>
+    </main>
+
+    <!-- Bottom Now Playing & Help Strip -->
+    <footer class="bottom-strip">
+      <div class="now-playing">
+        <span class="np-label">NOW PLAYING</span>
+        <span id="np-state" class="np-state state-stopped">Idle</span>
+        <span id="np-name" class="np-name">No music active</span>
+        <span id="np-time" class="np-time">0:00 / 0:00</span>
+      </div>
+
+      <div class="help-area">
+        <button id="help-toggle-btn" type="button" class="btn-help-toggle" aria-expanded="false">
+          Keyboard Help
+        </button>
+        <div id="help-panel" class="help-panel hidden">
+          <span><kbd>Space</kbd> Toggle last music cue</span>
+          <span><kbd>Esc</kbd> Fade out all</span>
+          <span><kbd>Esc</kbd>×2 Hard stop</span>
+          <span><kbd>Shift</kbd>+<kbd>Key</kbd> Stop that cue</span>
+          <span><kbd>Key</kbd> Trigger cue / FX</span>
+          <span class="help-note">Assign key: click "Assign key", press any key (Esc cancels). Ctrl/Alt/Cmd shortcuts pass through.</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Show Library Modal -->
+  <div id="library-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="library-modal-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 id="library-modal-title">Shows</h2>
+        <div class="modal-header-actions">
+          <button id="lib-new-btn" type="button" class="btn-add btn-add-music edit-only">+ New Show</button>
+          <input id="import-input" type="file" accept=".cuedeck" hidden>
+          <button id="lib-import-btn" type="button" class="btn-transport">Import…</button>
+          <button id="lib-close-btn" type="button" class="btn-small modal-close-btn" aria-label="Close">×</button>
+        </div>
+      </div>
+      <div id="library-list" class="modal-body library-list"></div>
+      <div class="modal-footer">
+        Tip: Export shows to back them up or move them to another computer.
+      </div>
+    </div>
+  </div>
+
+  <!-- Name Prompt Modal (replaces window.prompt for Electron compatibility) -->
+  <div id="name-modal" class="modal-overlay modal-top hidden" role="dialog" aria-modal="true" aria-labelledby="name-modal-title">
+    <div class="modal-panel modal-panel-sm">
+      <div class="modal-header">
+        <h2 id="name-modal-title">Name Show</h2>
+      </div>
+      <form id="name-modal-form" class="modal-form">
+        <input id="name-modal-input" type="text" class="modal-input" maxlength="60" placeholder="Enter show name" autocomplete="off">
+        <div class="modal-form-actions">
+          <button id="name-modal-cancel" type="button" class="btn-transport">Cancel</button>
+          <button id="name-modal-ok" type="submit" class="btn-add btn-add-music">OK</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast notifications -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- Classic scripts in dependency order (no ES modules for file:// compatibility) -->
+  <script src="js/storage.js"></script>
+  <script src="js/showfile.js"></script>
+  <script src="js/audio-engine.js"></script>
+  <script src="js/keyboard.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,87 @@
+{
+  "name": "cuedeck",
+  "productName": "CueDeck",
+  "version": "1.0.0",
+  "description": "Keyboard-driven live theatre sound cue player (music, fades, SFX, live FX)",
+  "main": "electron/main.js",
+  "author": "CueDeck",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "node tools/run-smoke.js",
+    "icon": "node tools/make-icon.js",
+    "dist:win": "electron-builder --win --x64 --publish never",
+    "dist:mac": "electron-builder --mac --universal --publish never"
+  },
+  "build": {
+    "appId": "com.cuedeck.app",
+    "productName": "CueDeck",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "index.html",
+      "css/**/*",
+      "js/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "CueDeck-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "CueDeck-Portable-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "category": "public.app-category.music",
+      "icon": "build/icon.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    },
+    "dmg": {
+      "artifactName": "CueDeck-${version}-mac-universal.${ext}"
+    },
+    "publish": null
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}
