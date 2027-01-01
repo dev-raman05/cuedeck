@@ -3,6 +3,13 @@
 
   var MAGIC = 'CUEDECK1';
   var HEADER_SIZE = 12; // 8 bytes magic + 4 bytes uint32 LE manifest length
+  var EXCLUDED_CUE_KEYS = {
+    blob: true,
+    id: true,
+    showId: true,
+    peaks: true,
+    duration: true
+  };
 
   function getMagicBytes() {
     var bytes = new Uint8Array(8);
@@ -28,22 +35,22 @@
       var b = c.blob;
       var size = b ? b.size : 0;
       var bType = (b && b.type) ? b.type : 'application/octet-stream';
-      cueEntries.push({
-        type: c.type,
-        name: c.name,
-        fileName: c.fileName || '',
-        key: c.key || null,
-        volume: typeof c.volume === 'number' ? c.volume : 1,
-        fadeIn: c.fadeIn !== undefined ? c.fadeIn : null,
-        fadeOut: c.fadeOut !== undefined ? c.fadeOut : null,
-        loop: !!c.loop,
-        mode: c.mode || 'oneshot',
-        duck: !!c.duck,
-        order: typeof c.order === 'number' ? c.order : i,
-        blobOffset: offset,
-        blobSize: size,
-        blobType: bType
-      });
+
+      var entry = {};
+      var keys = Object.keys(c);
+      for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        if (EXCLUDED_CUE_KEYS[key]) continue;
+        entry[key] = c[key];
+      }
+      if (entry.order === undefined) entry.order = i;
+      if (entry.fileName === undefined) entry.fileName = '';
+      if (entry.key === undefined) entry.key = null;
+      entry.blobOffset = offset;
+      entry.blobSize = size;
+      entry.blobType = bType;
+
+      cueEntries.push(entry);
       if (b) {
         blobs.push(b);
       }
@@ -52,7 +59,7 @@
 
     var manifest = {
       format: 'cuedeck',
-      version: 1,
+      version: 2,
       app: 'CueDeck',
       show: {
         name: (show && show.name) || 'Untitled Show',
@@ -93,25 +100,34 @@
         if (!manifest || manifest.format !== 'cuedeck' || !manifest.show || !Array.isArray(manifest.cues)) {
           throw new Error('Invalid CueDeck manifest');
         }
+        if (manifest.version !== 1 && manifest.version !== 2) {
+          throw new Error('Unsupported CueDeck show file version');
+        }
 
         var cues = manifest.cues.map(function (entry) {
           var start = dataStart + (entry.blobOffset || 0);
           var end = start + (entry.blobSize || 0);
           var blob = fileOrBlob.slice(start, end, entry.blobType || 'application/octet-stream');
-          return {
-            type: entry.type,
-            name: entry.name,
-            fileName: entry.fileName || '',
-            key: entry.key || null,
-            volume: typeof entry.volume === 'number' ? entry.volume : 1,
-            fadeIn: entry.fadeIn !== undefined ? entry.fadeIn : null,
-            fadeOut: entry.fadeOut !== undefined ? entry.fadeOut : null,
-            loop: !!entry.loop,
-            mode: entry.mode || 'oneshot',
-            duck: !!entry.duck,
-            order: typeof entry.order === 'number' ? entry.order : 0,
-            blob: blob
-          };
+
+          var cue = {};
+          var keys = Object.keys(entry);
+          for (var k = 0; k < keys.length; k++) {
+            var key = keys[k];
+            if (key === 'blobOffset' || key === 'blobSize' || key === 'blobType') continue;
+            cue[key] = entry[key];
+          }
+          // Legacy v1 defaults
+          cue.fileName = cue.fileName || '';
+          cue.key = cue.key || null;
+          cue.volume = typeof cue.volume === 'number' ? cue.volume : 1;
+          cue.fadeIn = cue.fadeIn !== undefined ? cue.fadeIn : null;
+          cue.fadeOut = cue.fadeOut !== undefined ? cue.fadeOut : null;
+          cue.loop = !!cue.loop;
+          cue.mode = cue.mode || 'oneshot';
+          cue.duck = !!cue.duck;
+          cue.order = typeof cue.order === 'number' ? cue.order : 0;
+          cue.blob = blob;
+          return cue;
         });
 
         return {

@@ -6,10 +6,12 @@
     masterVolume: 1,
     fadeIn: 3,
     fadeOut: 3,
+    fadeCurve: 'equalpower',
     fxFade: 1,
     autoCrossfade: true,
     duckLevel: 0.35,
     showMode: false,
+    view: 'deck',
     fx: {
       muffle: { key: null },
       reverb: { key: null },
@@ -24,6 +26,9 @@
     settings: cloneSettings(DEFAULT_SETTINGS),
     cues: [],
     lastMusicId: null,
+    standbyId: null,
+    nowId: null,
+    firedIds: new Set(),
     engineStarted: false,
     fxState: { muffle: false, reverb: false, echo: false }
   };
@@ -33,23 +38,63 @@
   var pendingSaves = 0;
   var rafId = null;
 
+  var peakQueue = [];
+  var peakBusy = false;
+
   function cloneSettings(src) {
     src = src || {};
+    var curve = (src.fadeCurve === 'scurve' || src.fadeCurve === 'linear' || src.fadeCurve === 'equalpower')
+      ? src.fadeCurve : DEFAULT_SETTINGS.fadeCurve;
+    var view = src.view === 'go' ? 'go' : 'deck';
     return {
       showName: typeof src.showName === 'string' ? src.showName : DEFAULT_SETTINGS.showName,
       masterVolume: typeof src.masterVolume === 'number' ? src.masterVolume : DEFAULT_SETTINGS.masterVolume,
       fadeIn: typeof src.fadeIn === 'number' ? src.fadeIn : DEFAULT_SETTINGS.fadeIn,
       fadeOut: typeof src.fadeOut === 'number' ? src.fadeOut : DEFAULT_SETTINGS.fadeOut,
+      fadeCurve: curve,
       fxFade: typeof src.fxFade === 'number' ? src.fxFade : DEFAULT_SETTINGS.fxFade,
       autoCrossfade: typeof src.autoCrossfade === 'boolean' ? src.autoCrossfade : DEFAULT_SETTINGS.autoCrossfade,
       duckLevel: typeof src.duckLevel === 'number' ? src.duckLevel : DEFAULT_SETTINGS.duckLevel,
       showMode: typeof src.showMode === 'boolean' ? src.showMode : DEFAULT_SETTINGS.showMode,
+      view: view,
       fx: {
         muffle: { key: (src.fx && src.fx.muffle && src.fx.muffle.key) || null },
         reverb: { key: (src.fx && src.fx.reverb && src.fx.reverb.key) || null },
         echo: { key: (src.fx && src.fx.echo && src.fx.echo.key) || null }
       }
     };
+  }
+
+  function normalizeCue(c) {
+    c = c || {};
+    return Object.assign({}, c, {
+      fileName: c.fileName || '',
+      key: c.key || null,
+      volume: typeof c.volume === 'number' ? c.volume : 1,
+      fadeIn: (c.fadeIn !== null && c.fadeIn !== undefined) ? c.fadeIn : null,
+      fadeOut: (c.fadeOut !== null && c.fadeOut !== undefined) ? c.fadeOut : null,
+      loop: !!c.loop,
+      mode: c.mode || 'oneshot',
+      duck: !!c.duck,
+      order: typeof c.order === 'number' ? c.order : 0,
+      trimStart: (typeof c.trimStart === 'number' && c.trimStart > 0) ? c.trimStart : 0,
+      trimEnd: (typeof c.trimEnd === 'number' && c.trimEnd > 0) ? c.trimEnd : null,
+      endMode: c.endMode === 'cut' ? 'cut' : 'fade',
+      curve: (c.curve === 'equalpower' || c.curve === 'scurve' || c.curve === 'linear') ? c.curve : null,
+      transition: (c.transition === 'crossfade' || c.transition === 'hardcut' || c.transition === 'layer') ? c.transition : null,
+      pan: (typeof c.pan === 'number' && isFinite(c.pan)) ? Math.max(-1, Math.min(1, c.pan)) : 0,
+      panEnd: (typeof c.panEnd === 'number' && isFinite(c.panEnd)) ? Math.max(-1, Math.min(1, c.panEnd)) : null,
+      panTime: (typeof c.panTime === 'number' && c.panTime > 0) ? c.panTime : 5,
+      scene: typeof c.scene === 'string' ? c.scene : '',
+      triggerIn: typeof c.triggerIn === 'string' ? c.triggerIn : '',
+      triggerOut: typeof c.triggerOut === 'string' ? c.triggerOut : '',
+      notes: typeof c.notes === 'string' ? c.notes : '',
+      color: typeof c.color === 'string' ? c.color : '',
+      inSequence: c.inSequence !== false,
+      seq: (typeof c.seq === 'number' && isFinite(c.seq)) ? c.seq : null,
+      peaks: Array.isArray(c.peaks) ? c.peaks : null,
+      duration: (typeof c.duration === 'number' && isFinite(c.duration)) ? c.duration : null
+    });
   }
 
   function makeId() {
@@ -74,6 +119,12 @@
     return null;
   }
 
+  function getSequence() {
+    return state.cues
+      .filter(function (c) { return c.inSequence !== false; })
+      .sort(function (a, b) { return (a.seq || 0) - (b.seq || 0); });
+  }
+
   function getEffectiveFadeIn(cue) {
     if (cue.type === 'music') {
       return (cue.fadeIn !== null && cue.fadeIn !== undefined) ? cue.fadeIn : state.settings.fadeIn;
@@ -83,6 +134,45 @@
 
   function getEffectiveFadeOut(cue) {
     return (cue.fadeOut !== null && cue.fadeOut !== undefined) ? cue.fadeOut : state.settings.fadeOut;
+  }
+
+  function getEffectiveCurve(cue) {
+    return cue.curve || state.settings.fadeCurve || 'equalpower';
+  }
+
+  function getEffectiveTransition(cue) {
+    if (cue.transition) return cue.transition;
+    if (cue.type === 'music') {
+      return state.settings.autoCrossfade ? 'crossfade' : 'layer';
+    }
+    return 'layer';
+  }
+
+  function buildPlayerOpts(cue) {
+    return {
+      loop: !!cue.loop,
+      duck: !!cue.duck,
+      trimStart: cue.trimStart || 0,
+      trimEnd: cue.trimEnd,
+      endMode: cue.endMode || 'fade',
+      fadeOut: getEffectiveFadeOut(cue),
+      curve: getEffectiveCurve(cue),
+      pan: cue.pan || 0,
+      panEnd: cue.panEnd,
+      panTime: cue.panTime || 5
+    };
+  }
+
+  function reconfigureAllPlayers() {
+    if (!state.engineStarted) return;
+    state.cues.forEach(function (cue) {
+      var p = cue.type === 'music'
+        ? window.AudioEngine.getMusicPlayer(cue.id)
+        : window.AudioEngine.getSfxPlayer(cue.id);
+      if (p && typeof p.configure === 'function') {
+        p.configure(buildPlayerOpts(cue));
+      }
+    });
   }
 
   function trackSave(promise) {
@@ -127,7 +217,7 @@
   }
 
   function saveCue(cue, debounce) {
-    if (!cue) return;
+    if (!cue) return Promise.resolve();
     if (!cue.showId) cue.showId = state.currentShowId;
 
     if (cueSaveTimers.has(cue.id)) {
@@ -141,8 +231,9 @@
         trackSave(window.CueStorage.putCue(cue)).catch(function () {});
       }, 300);
       cueSaveTimers.set(cue.id, timer);
+      return Promise.resolve();
     } else {
-      trackSave(window.CueStorage.putCue(cue)).catch(function () {});
+      return trackSave(window.CueStorage.putCue(cue)).catch(function () {});
     }
   }
 
@@ -165,6 +256,40 @@
     return Promise.all(promises);
   }
 
+  // Sequential background waveform peak queue
+  function enqueuePeaks(cue) {
+    if (!cue || !cue.blob || !window.Waveform) return;
+    if (Array.isArray(cue.peaks)) return;
+    if (peakQueue.some(function (q) { return q.id === cue.id; })) return;
+    peakQueue.push(cue);
+    processNextPeak();
+  }
+
+  function processNextPeak() {
+    if (peakBusy || peakQueue.length === 0) return;
+    peakBusy = true;
+    var cue = peakQueue.shift();
+    if (Array.isArray(cue.peaks)) {
+      peakBusy = false;
+      processNextPeak();
+      return;
+    }
+    window.Waveform.computePeaks(cue.blob, 600).then(function (res) {
+      cue.peaks = res.peaks;
+      cue.duration = res.duration;
+      saveCue(cue, false);
+      window.UI.updateWaveform(cue);
+    }).catch(function (err) {
+      console.warn('Waveform analysis failed for', cue.name, err);
+      cue.peaks = [];
+      saveCue(cue, false);
+      window.UI.updateWaveform(cue);
+    }).then(function () {
+      peakBusy = false;
+      processNextPeak();
+    });
+  }
+
   function refreshShows() {
     return window.CueStorage.listShows().then(function (list) {
       state.shows = list;
@@ -180,7 +305,7 @@
       window.CueStorage.getCuesForShow(id)
     ]).then(function (results) {
       var show = results[0];
-      var cues = results[1] || [];
+      var rawCues = results[1] || [];
       if (!show) {
         throw new Error('Show not found');
       }
@@ -188,17 +313,39 @@
       state.currentShow = show;
       state.settings = cloneSettings(show.settings || {});
       state.settings.showName = show.name;
-      state.cues = cues.map(function (c) {
-        c.showId = show.id;
-        return c;
+
+      var normalized = rawCues.map(function (c) {
+        var nc = normalizeCue(c);
+        nc.showId = show.id;
+        return nc;
       });
+
+      var missingSeq = normalized.some(function (c) { return c.seq === null; });
+      var seqSaves = [];
+      if (missingSeq) {
+        var music = normalized.filter(function (c) { return c.type === 'music'; }).sort(function (a, b) { return a.order - b.order; });
+        var sfx = normalized.filter(function (c) { return c.type !== 'music'; }).sort(function (a, b) { return a.order - b.order; });
+        music.concat(sfx).forEach(function (c, idx) {
+          c.seq = idx;
+          seqSaves.push(window.CueStorage.putCue(c).catch(function () {}));
+        });
+      }
+
+      state.cues = normalized;
       state.lastMusicId = null;
+      state.nowId = null;
+      state.firedIds = new Set();
+      peakQueue = [];
+
+      var seq = getSequence();
+      state.standbyId = seq.length > 0 ? seq[0].id : null;
 
       show.lastOpenedAt = Date.now();
       return Promise.all([
         window.CueStorage.putShow(show),
         window.CueStorage.setMeta('lastShowId', show.id)
-      ]).then(function () {
+      ].concat(seqSaves)).then(function () {
+        state.cues.forEach(enqueuePeaks);
         return show;
       });
     });
@@ -260,7 +407,7 @@
         window.AudioEngine.setMaster(state.settings.masterVolume);
         window.AudioEngine.setDuckLevel(state.settings.duckLevel);
         state.cues.forEach(function (cue) {
-          window.AudioEngine.addCue(cue);
+          addConfiguredPlayer(cue);
         });
       }
       return refreshShows().then(function () {
@@ -271,6 +418,14 @@
         return show;
       });
     });
+  }
+
+  function addConfiguredPlayer(cue) {
+    var p = window.AudioEngine.addCue(cue);
+    if (p && typeof p.configure === 'function') {
+      p.configure(buildPlayerOpts(cue));
+    }
+    return p;
   }
 
   function promptNewShow() {
@@ -430,22 +585,12 @@
 
         return window.CueStorage.putShow(show).then(function () {
           return Promise.all(parsed.cues.map(function (c, idx) {
-            var cue = {
+            var cue = normalizeCue(Object.assign({}, c, {
               id: makeId(),
               showId: showId,
-              type: c.type,
-              name: c.name,
-              fileName: c.fileName || '',
-              blob: c.blob,
-              key: c.key || null,
-              volume: typeof c.volume === 'number' ? c.volume : 1,
-              fadeIn: c.fadeIn !== undefined ? c.fadeIn : null,
-              fadeOut: c.fadeOut !== undefined ? c.fadeOut : null,
-              loop: !!c.loop,
-              mode: c.mode || 'oneshot',
-              duck: !!c.duck,
-              order: typeof c.order === 'number' ? c.order : idx
-            };
+              order: typeof c.order === 'number' ? c.order : idx,
+              seq: (typeof c.seq === 'number' && isFinite(c.seq)) ? c.seq : idx
+            }));
             return window.CueStorage.putCue(cue);
           }));
         }).then(function () {
@@ -464,6 +609,12 @@
   function openLibrary() {
     refreshShows().then(function () {
       window.UI.openLibrary();
+    });
+  }
+
+  function openSoundcheck() {
+    return startEngine().then(function () {
+      window.UI.openSoundcheck();
     });
   }
 
@@ -491,7 +642,7 @@
       state.engineStarted = true;
       window.UI.hideStartOverlay();
       state.cues.forEach(function (cue) {
-        window.AudioEngine.addCue(cue);
+        addConfiguredPlayer(cue);
       });
       window.UI.render(state);
       startProgressLoop();
@@ -501,6 +652,82 @@
     });
   }
 
+  function advanceStandbyIfMatches(id) {
+    if (id !== state.standbyId) return;
+    var seq = getSequence();
+    for (var i = 0; i < seq.length; i++) {
+      if (seq[i].id === id) {
+        state.standbyId = (i + 1 < seq.length) ? seq[i + 1].id : null;
+        return;
+      }
+    }
+  }
+
+  function applyTransition(cue, isStarting) {
+    if (!isStarting) return;
+    var tr = getEffectiveTransition(cue);
+    if (tr === 'crossfade') {
+      window.AudioEngine.crossfadeOthers(cue.id, function (otherId) {
+        var other = getCue(otherId);
+        return other ? getEffectiveFadeOut(other) : state.settings.fadeOut;
+      });
+    }
+  }
+
+  function prepareHardCutIfNeeded(cue) {
+    if (getEffectiveTransition(cue) === 'hardcut') {
+      window.AudioEngine.hardCutOthers(cue.id);
+    }
+  }
+
+  // GO-style start (never pauses an already-playing cue)
+  function startCue(id) {
+    var cue = getCue(id);
+    if (!cue) return Promise.resolve();
+    if (!state.engineStarted) {
+      return startEngine().then(function () { return startCue(id); });
+    }
+
+    if (cue.type === 'music') {
+      var mp = window.AudioEngine.getMusicPlayer(id);
+      if (!mp) return Promise.resolve();
+      state.lastMusicId = id;
+      var fi = getEffectiveFadeIn(cue);
+      if (mp.state === 'stopped' || mp.state === 'stopping') {
+        prepareHardCutIfNeeded(cue);
+        mp.play(fi);
+        applyTransition(cue, true);
+      } else if (mp.state === 'paused' || mp.state === 'pausing') {
+        prepareHardCutIfNeeded(cue);
+        mp.resume(fi);
+        applyTransition(cue, true);
+      }
+    } else {
+      var sp = window.AudioEngine.getSfxPlayer(id);
+      if (!sp) return Promise.resolve();
+      if (sp.loading) {
+        window.UI.toast('Still loading "' + cue.name + '"…', 'warn');
+        return Promise.resolve();
+      }
+      if (sp.error) {
+        window.UI.toast('Cannot play "' + cue.name + '": ' + sp.error, 'error');
+        return Promise.resolve();
+      }
+      if (cue.mode === 'oneshot' || sp.voices.size === 0) {
+        prepareHardCutIfNeeded(cue);
+        sp.trigger(getEffectiveFadeIn(cue));
+        applyTransition(cue, true);
+      }
+    }
+
+    state.nowId = id;
+    state.firedIds.add(id);
+    window.UI.flashCue(id);
+    window.UI.renderGo(state);
+    return Promise.resolve();
+  }
+
+  // Hotkey / card Play button toggle behaviour
   function triggerCue(id) {
     var cue = getCue(id);
     if (!cue) return;
@@ -515,14 +742,19 @@
       state.lastMusicId = id;
       var fi = getEffectiveFadeIn(cue);
       var fo = getEffectiveFadeOut(cue);
+      var willStart = (mp.state === 'stopped' || mp.state === 'stopping' || mp.state === 'paused' || mp.state === 'pausing');
+      if (willStart) {
+        prepareHardCutIfNeeded(cue);
+      }
       var action = mp.toggle(fi, fo);
-      if ((action === 'play' || action === 'resume') && state.settings.autoCrossfade) {
-        window.AudioEngine.crossfadeOthers(id, function (otherId) {
-          var other = getCue(otherId);
-          return other ? getEffectiveFadeOut(other) : state.settings.fadeOut;
-        });
+      if (action === 'play' || action === 'resume') {
+        applyTransition(cue, true);
+        state.nowId = id;
+        state.firedIds.add(id);
+        advanceStandbyIfMatches(id);
       }
       window.UI.flashCue(id);
+      window.UI.renderGo(state);
     } else {
       var sp = window.AudioEngine.getSfxPlayer(id);
       if (!sp) return;
@@ -539,10 +771,81 @@
       if (cue.mode === 'toggle' && sp.voices.size > 0) {
         sp.stopAll(sfo);
       } else {
+        prepareHardCutIfNeeded(cue);
         sp.trigger(sfi);
+        applyTransition(cue, true);
+        state.nowId = id;
+        state.firedIds.add(id);
+        advanceStandbyIfMatches(id);
       }
       window.UI.flashCue(id);
+      window.UI.renderGo(state);
     }
+  }
+
+  function go() {
+    if (!state.standbyId) {
+      window.UI.toast('End of sequence', 'warn');
+      return Promise.resolve();
+    }
+    var targetId = state.standbyId;
+    var seq = getSequence();
+    var nextId = null;
+    for (var i = 0; i < seq.length; i++) {
+      if (seq[i].id === targetId) {
+        nextId = (i + 1 < seq.length) ? seq[i + 1].id : null;
+        break;
+      }
+    }
+    state.standbyId = nextId;
+    return startCue(targetId);
+  }
+
+  function standbyNext() {
+    var seq = getSequence();
+    if (seq.length === 0) return;
+    if (!state.standbyId) {
+      state.standbyId = seq[0].id;
+    } else {
+      for (var i = 0; i < seq.length; i++) {
+        if (seq[i].id === state.standbyId) {
+          state.standbyId = seq[Math.min(seq.length - 1, i + 1)].id;
+          break;
+        }
+      }
+    }
+    window.UI.renderGo(state);
+  }
+
+  function standbyPrev() {
+    var seq = getSequence();
+    if (seq.length === 0) return;
+    if (!state.standbyId) {
+      state.standbyId = seq[seq.length - 1].id;
+    } else {
+      for (var i = 0; i < seq.length; i++) {
+        if (seq[i].id === state.standbyId) {
+          state.standbyId = seq[Math.max(0, i - 1)].id;
+          break;
+        }
+      }
+    }
+    window.UI.renderGo(state);
+  }
+
+  function setStandby(id) {
+    if (!getCue(id)) return;
+    state.standbyId = id;
+    window.UI.renderGo(state);
+  }
+
+  function resetSequence() {
+    var seq = getSequence();
+    state.standbyId = seq.length > 0 ? seq[0].id : null;
+    state.firedIds = new Set();
+    state.nowId = null;
+    window.UI.renderGo(state);
+    window.UI.toast('GO sequence reset');
   }
 
   function stopCue(id) {
@@ -586,11 +889,8 @@
     for (var i = 0; i < state.cues.length; i++) {
       var cue = state.cues[i];
       if (cue.key === code) {
-        if (shiftKey) {
-          stopCue(cue.id);
-        } else {
-          triggerCue(cue.id);
-        }
+        if (shiftKey) stopCue(cue.id);
+        else triggerCue(cue.id);
         return true;
       }
     }
@@ -625,10 +925,7 @@
   function clearKeyOwner(owner) {
     if (owner.type === 'cue') {
       var c = getCue(owner.id);
-      if (c) {
-        c.key = null;
-        saveCue(c, false);
-      }
+      if (c) { c.key = null; saveCue(c, false); }
     } else if (owner.type === 'fx') {
       if (state.settings.fx[owner.id]) {
         state.settings.fx[owner.id].key = null;
@@ -658,10 +955,7 @@
           var ok = window.confirm(
             window.Keyboard.formatCode(code) + ' is already assigned to "' + existing.label + '". Move it to "' + cue.name + '"?'
           );
-          if (!ok) {
-            window.UI.render(state);
-            return;
-          }
+          if (!ok) { window.UI.render(state); return; }
           clearKeyOwner(existing);
         }
         cue.key = code;
@@ -692,10 +986,7 @@
           var ok = window.confirm(
             window.Keyboard.formatCode(code) + ' is already assigned to "' + existing.label + '". Move it to ' + fxLabel + '?'
           );
-          if (!ok) {
-            window.UI.render(state);
-            return;
-          }
+          if (!ok) { window.UI.render(state); return; }
           clearKeyOwner(existing);
         }
         state.settings.fx[name].key = code;
@@ -730,41 +1021,43 @@
 
     if (audioFiles.length === 0) {
       window.UI.toast('No supported audio files found', 'warn');
-      return;
+      return Promise.resolve([]);
     }
 
     var sameType = state.cues.filter(function (c) { return c.type === type; });
     var nextOrder = sameType.reduce(function (max, c) { return Math.max(max, c.order); }, -1) + 1;
+    var nextSeq = state.cues.reduce(function (max, c) { return Math.max(max, typeof c.seq === 'number' ? c.seq : -1); }, -1) + 1;
 
     var added = [];
+    var savePromises = [];
     audioFiles.forEach(function (file) {
-      var cue = {
+      var cue = normalizeCue({
         id: makeId(),
         showId: state.currentShowId,
         type: type,
         name: stripExtension(file.name),
         fileName: file.name,
         blob: file,
-        key: null,
-        volume: 1,
-        fadeIn: null,
-        fadeOut: null,
-        loop: false,
-        mode: 'oneshot',
-        duck: false,
-        order: nextOrder++
-      };
+        order: nextOrder++,
+        seq: nextSeq++
+      });
       state.cues.push(cue);
       added.push(cue);
-      saveCue(cue, false);
+      savePromises.push(saveCue(cue, false));
       if (state.engineStarted) {
-        window.AudioEngine.addCue(cue);
+        addConfiguredPlayer(cue);
       }
+      enqueuePeaks(cue);
     });
+
+    if (!state.standbyId && added.length > 0) {
+      state.standbyId = added[0].id;
+    }
 
     window.UI.render(state);
     refreshShows();
     window.UI.toast('Added ' + added.length + (type === 'music' ? ' music cue' : ' SFX cue') + (added.length > 1 ? 's' : ''));
+    return Promise.all(savePromises).then(function () { return added; });
   }
 
   function updateCue(id, patch, debounceSave) {
@@ -773,25 +1066,47 @@
     Object.assign(cue, patch);
 
     if (state.engineStarted) {
-      if (cue.type === 'music') {
-        var mp = window.AudioEngine.getMusicPlayer(id);
-        if (mp) {
-          if (patch.volume !== undefined) mp.setVolume(cue.volume);
-          if (patch.loop !== undefined) mp.setLoop(cue.loop);
-        }
-      } else {
-        var sp = window.AudioEngine.getSfxPlayer(id);
-        if (sp) {
-          if (patch.volume !== undefined) sp.setVolume(cue.volume);
-          if (patch.loop !== undefined) sp.setLoop(cue.loop);
-          if (patch.duck !== undefined) sp.setDuck(cue.duck);
+      var player = cue.type === 'music'
+        ? window.AudioEngine.getMusicPlayer(id)
+        : window.AudioEngine.getSfxPlayer(id);
+      if (player) {
+        if (patch.volume !== undefined) player.setVolume(cue.volume);
+        if (patch.pan !== undefined && typeof player.setPan === 'function') player.setPan(cue.pan);
+        if (typeof player.configure === 'function') {
+          player.configure(buildPlayerOpts(cue));
         }
       }
     }
 
     saveCue(cue, debounceSave);
-    if (patch.mode !== undefined) {
+
+    var needsStructural = (
+      patch.mode !== undefined ||
+      patch.inSequence !== undefined ||
+      patch.color !== undefined ||
+      patch.seq !== undefined ||
+      patch.name !== undefined ||
+      patch.transition !== undefined ||
+      patch.scene !== undefined ||
+      patch.panEnd !== undefined
+    );
+
+    if (needsStructural) {
+      if (patch.inSequence === false && state.standbyId === id) {
+        var seq = getSequence();
+        state.standbyId = seq.length > 0 ? seq[0].id : null;
+      } else if (patch.inSequence === true && !state.standbyId) {
+        state.standbyId = id;
+      }
       window.UI.render(state);
+    } else {
+      if (patch.trimStart !== undefined || patch.trimEnd !== undefined ||
+          patch.fadeIn !== undefined || patch.fadeOut !== undefined || patch.endMode !== undefined) {
+        window.UI.updateWaveform(cue);
+      }
+      if (patch.triggerIn !== undefined || patch.triggerOut !== undefined || patch.notes !== undefined) {
+        window.UI.renderGo(state);
+      }
     }
   }
 
@@ -809,15 +1124,48 @@
     var tmp = cue.order;
     cue.order = other.order;
     other.order = tmp;
-    if (cue.order === other.order) {
-      cue.order = targetIdx;
-      other.order = idx;
-    }
+    if (cue.order === other.order) { cue.order = targetIdx; other.order = idx; }
 
     state.cues.sort(function (a, b) { return a.order - b.order; });
     saveCue(cue, false);
     saveCue(other, false);
     window.UI.render(state);
+  }
+
+  function moveSeq(id, dir) {
+    var seq = getSequence();
+    var idx = -1;
+    for (var i = 0; i < seq.length; i++) {
+      if (seq[i].id === id) { idx = i; break; }
+    }
+    var targetIdx = idx + dir;
+    if (idx === -1 || targetIdx < 0 || targetIdx >= seq.length) return;
+
+    var a = seq[idx];
+    var b = seq[targetIdx];
+    var tmp = a.seq;
+    a.seq = b.seq;
+    b.seq = tmp;
+    if (a.seq === b.seq) { a.seq = targetIdx; b.seq = idx; }
+
+    saveCue(a, false);
+    saveCue(b, false);
+    window.UI.render(state);
+  }
+
+  function setTrimFromPlayhead(id, which) {
+    if (!state.engineStarted) return;
+    var mp = window.AudioEngine.getMusicPlayer(id);
+    var cue = getCue(id);
+    if (!mp || !cue) return;
+    var t = Math.round(mp.currentTime * 100) / 100;
+    if (which === 'start') {
+      var maxStart = (cue.trimEnd !== null && cue.trimEnd !== undefined ? cue.trimEnd : (mp.duration || t + 1)) - 0.1;
+      updateCue(id, { trimStart: Math.max(0, Math.min(maxStart, t)) }, false);
+    } else if (which === 'end') {
+      var minEnd = (cue.trimStart || 0) + 0.1;
+      updateCue(id, { trimEnd: Math.max(minEnd, t) }, false);
+    }
   }
 
   function deleteCue(id) {
@@ -834,6 +1182,12 @@
     }
     state.cues = state.cues.filter(function (c) { return c.id !== id; });
     if (state.lastMusicId === id) state.lastMusicId = null;
+    if (state.nowId === id) state.nowId = null;
+    state.firedIds.delete(id);
+    if (state.standbyId === id) {
+      var seq = getSequence();
+      state.standbyId = seq.length > 0 ? seq[0].id : null;
+    }
 
     trackSave(window.CueStorage.deleteCue(id)).then(function () {
       refreshShows();
@@ -850,14 +1204,25 @@
   }
 
   function updateSetting(key, value, debounce) {
-    if (key === 'showName') return; // Rename goes through the Show Library
+    if (key === 'showName') return;
     state.settings[key] = value;
     if (key === 'masterVolume') window.AudioEngine.setMaster(value);
     if (key === 'duckLevel') window.AudioEngine.setDuckLevel(value);
-    if (key === 'showMode') {
+    if (key === 'fadeOut' || key === 'fadeCurve') {
+      reconfigureAllPlayers();
+      if (key === 'fadeOut') {
+        state.cues.forEach(function (c) { window.UI.updateWaveform(c); });
+      }
+    }
+    if (key === 'showMode' || key === 'view') {
       window.UI.render(state);
     }
     saveSettings(debounce);
+  }
+
+  function setView(view) {
+    var next = view === 'go' ? 'go' : 'deck';
+    updateSetting('view', next, false);
   }
 
   function startProgressLoop() {
@@ -871,7 +1236,7 @@
         if (cue.type !== 'music') continue;
         var mp = window.AudioEngine.getMusicPlayer(cue.id);
         if (!mp) continue;
-        window.UI.updateMusicProgress(cue.id, mp.currentTime, mp.duration);
+        window.UI.updateMusicProgress(cue.id, mp.currentTime, mp.duration, mp.trimStart, mp.effectiveEnd);
 
         if (!activeMp && (mp.state === 'playing' || mp.state === 'fadingIn')) {
           activeCue = cue;
@@ -893,9 +1258,25 @@
       }
 
       if (activeCue && activeMp) {
-        window.UI.updateNowPlaying(activeCue.name, activeMp.state, activeMp.currentTime, activeMp.duration);
+        var elapsed = Math.max(0, activeMp.currentTime - activeMp.trimStart);
+        var span = Math.max(0, activeMp.effectiveEnd - activeMp.trimStart);
+        window.UI.updateNowPlaying(activeCue.name, activeMp.state, elapsed, span);
       } else {
         window.UI.updateNowPlaying(null);
+      }
+
+      if (state.nowId) {
+        var nowCue = getCue(state.nowId);
+        if (nowCue && nowCue.type === 'music') {
+          var nmp = window.AudioEngine.getMusicPlayer(nowCue.id);
+          if (nmp) {
+            var nRem = nmp.effectiveEnd > 0 ? Math.max(0, nmp.effectiveEnd - nmp.currentTime) : null;
+            window.UI.updatePrompterNow(nowCue, nmp.state, nRem);
+          }
+        } else if (nowCue) {
+          var nsp = window.AudioEngine.getSfxPlayer(nowCue.id);
+          window.UI.updatePrompterNow(nowCue, (nsp && nsp.voices.size > 0) ? 'playing' : 'stopped', null);
+        }
       }
 
       rafId = requestAnimationFrame(tick);
@@ -903,10 +1284,10 @@
     rafId = requestAnimationFrame(tick);
   }
 
-  function isEditableEl(el) {
-    if (!el || !el.tagName) return false;
-    var tag = el.tagName.toLowerCase();
-    return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+  function isEditableEl(elNode) {
+    if (!elNode || !elNode.tagName) return false;
+    var tag = elNode.tagName.toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || elNode.isContentEditable;
   }
 
   function boot() {
@@ -918,6 +1299,7 @@
         });
       },
       onOpenLibrary: openLibrary,
+      onOpenSoundcheck: openSoundcheck,
       onSaveAs: saveAsNewShow,
       onOpenShow: function (id) { openShow(id); },
       onNewShow: promptNewShow,
@@ -933,13 +1315,20 @@
       onStopCue: stopCue,
       onCueChange: updateCue,
       onMoveCue: moveCue,
+      onMoveSeq: moveSeq,
       onDeleteCue: deleteCue,
       onSeekMusic: seekMusic,
+      onSetTrimFromPlayhead: setTrimFromPlayhead,
       onAssignCueKey: beginAssignCueKey,
       onClearCueKey: clearCueKey,
       onToggleFx: toggleFx,
       onAssignFxKey: beginAssignFxKey,
-      onClearFxKey: clearFxKey
+      onClearFxKey: clearFxKey,
+      onGo: go,
+      onStandbyNext: standbyNext,
+      onStandbyPrev: standbyPrev,
+      onSetStandby: setStandby,
+      onResetSequence: resetSequence
     });
 
     window.Keyboard.init({
@@ -950,18 +1339,13 @@
             window.UI.closeTopModal();
             return true;
           }
-          if (isEditableEl(e.target)) {
-            return false;
-          }
+          if (isEditableEl(e.target)) return false;
           return true;
         }
-
         if (!state.engineStarted) {
           if (/^(Shift|Control|Alt|Meta)(Left|Right)$/.test(e.code)) return false;
           if (e.code === 'Escape') return true;
-          if (e.target && e.target.closest && e.target.closest('#start-overlay button')) {
-            return false;
-          }
+          if (e.target && e.target.closest && e.target.closest('#start-overlay button')) return false;
           e.preventDefault();
           startEngine();
           return true;
@@ -969,6 +1353,9 @@
         return false;
       },
       onSpace: handleSpace,
+      onGo: go,
+      onStandbyNext: standbyNext,
+      onStandbyPrev: standbyPrev,
       onPanic: handlePanic,
       onKey: handleKey,
       onReservedKey: function (msg) {
@@ -1017,7 +1404,16 @@
     saveAsNewShow: saveAsNewShow,
     exportCurrentShow: function () { return exportShow(state.currentShowId); },
     importShow: function () { window.UI.triggerImport(); },
-    listShows: function () { return window.CueStorage.listShows(); }
+    listShows: function () { return window.CueStorage.listShows(); },
+    startEngine: startEngine,
+    addFiles: addFiles,
+    go: go,
+    standbyNext: standbyNext,
+    standbyPrev: standbyPrev,
+    setStandby: setStandby,
+    resetSequence: resetSequence,
+    setView: setView,
+    openSoundcheck: openSoundcheck
   };
 
   document.addEventListener('DOMContentLoaded', boot);

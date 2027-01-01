@@ -10,9 +10,9 @@
   <!-- Start overlay to unlock Web Audio API on first user gesture -->
   <div id="start-overlay" class="start-overlay" role="dialog" aria-modal="true" aria-label="Start audio engine">
     <div class="start-card">
-      <div class="start-badge">CUEDECK</div>
+      <div class="start-badge">CUEDECK 1.1</div>
       <h1>Live Theatre Sound Desk</h1>
-      <p>Keyboard-triggered music, smooth fades, SFX &amp; live effects.<br>Runs 100% offline with saved shows.</p>
+      <p>Keyboard-triggered music, smooth curves, GO mode teleprompter,<br>waveforms, stage panning &amp; soundcheck. Runs 100% offline.</p>
       <button id="start-btn" type="button" class="btn-start">Start "My Show"</button>
       <div id="start-shows" class="start-shows hidden">
         <div class="start-shows-heading">Or open a show:</div>
@@ -40,6 +40,12 @@
       </div>
 
       <div class="topbar-controls">
+        <!-- View Switcher: Deck vs GO -->
+        <div class="view-toggle" role="tablist" aria-label="Workspace view">
+          <button id="view-deck-btn" type="button" class="view-btn active" role="tab" aria-selected="true" title="Deck View (Ctrl/Cmd+1)">Deck</button>
+          <button id="view-go-btn" type="button" class="view-btn" role="tab" aria-selected="false" title="Sequential GO Mode & Teleprompter (Ctrl/Cmd+2)">GO</button>
+        </div>
+
         <!-- Master Volume -->
         <div class="ctrl-group ctrl-master">
           <label for="master-vol">Master <span id="master-vol-val" class="ctrl-val">100%</span></label>
@@ -64,6 +70,16 @@
           <input id="global-fade-out-range" type="range" min="0" max="60" step="0.1" value="3">
         </div>
 
+        <!-- Global Fade Curve -->
+        <div class="ctrl-group ctrl-compact">
+          <label for="fade-curve">Curve</label>
+          <select id="fade-curve" class="topbar-select" title="Default fade shape for all cues">
+            <option value="equalpower">Equal-power</option>
+            <option value="scurve">S-curve</option>
+            <option value="linear">Linear</option>
+          </select>
+        </div>
+
         <!-- FX Fade -->
         <div class="ctrl-group ctrl-compact">
           <label for="fx-fade-num">FX Fade (s)</label>
@@ -77,7 +93,7 @@
         </div>
 
         <!-- Auto-crossfade -->
-        <label class="toggle-chip" title="Starting a music cue fades out and pauses any other playing music">
+        <label class="toggle-chip" title="Default music transition: fade out & pause other music when a cue starts">
           <input id="auto-crossfade" type="checkbox" checked>
           <span>Auto-Crossfade</span>
         </label>
@@ -88,6 +104,11 @@
           <span>Show Mode</span>
         </label>
 
+        <!-- Soundcheck Toolkit -->
+        <button id="soundcheck-btn" type="button" class="btn-soundcheck" title="Open Soundcheck Toolkit: L/R test, pink noise, 1 kHz tone (Ctrl/Cmd+K)">
+          🔊 Soundcheck
+        </button>
+
         <!-- Panic Stop Button -->
         <button id="panic-btn" type="button" class="btn-panic" title="Fade out everything (Esc). Press twice quickly for hard stop.">
           Stop All <kbd>Esc</kbd>
@@ -95,8 +116,22 @@
       </div>
     </header>
 
-    <!-- Main Two-Column Deck -->
-    <main class="deck">
+    <!-- Slim GO Strip above Deck view (hidden when sequence is empty or in GO view) -->
+    <div id="go-strip" class="go-strip hidden" aria-label="Next GO cue">
+      <div class="go-strip-info">
+        <span class="go-strip-badge">STANDBY ▶</span>
+        <span id="go-strip-num" class="go-strip-num">#1</span>
+        <span id="go-strip-name" class="go-strip-name">—</span>
+        <span id="go-strip-scene" class="go-strip-scene"></span>
+        <span id="go-strip-trigger" class="go-strip-trigger"></span>
+      </div>
+      <div class="go-strip-actions">
+        <button id="go-strip-btn" type="button" class="btn-go-sm" title="Fire next standby cue (Enter)">GO <kbd>⏎</kbd></button>
+      </div>
+    </div>
+
+    <!-- Main Two-Column Deck View -->
+    <main id="deck-view" class="deck">
       <!-- Left Column: Music Cues -->
       <section class="column column-music" id="music-dropzone" aria-label="Music Cues">
         <div class="column-header">
@@ -137,6 +172,60 @@
       </section>
     </main>
 
+    <!-- Sequential GO View & Teleprompter -->
+    <main id="go-view" class="go-view hidden" aria-label="Sequential GO mode">
+      <section class="go-seq-col" aria-label="GO cue sequence">
+        <div class="column-header">
+          <div class="column-title-wrap">
+            <h2>GO Sequence</h2>
+            <span class="column-count" id="seq-count">0</span>
+          </div>
+          <span class="fx-hint">Click any row to set Standby · ↑ / ↓ to move</span>
+        </div>
+        <div id="seq-list" class="seq-list"></div>
+      </section>
+
+      <section id="prompter" class="prompter-col" aria-label="Teleprompter">
+        <!-- NOW Card -->
+        <div class="prompter-card prompter-now">
+          <div class="prompter-card-head">
+            <span class="prompter-tag">NOW PLAYING</span>
+            <span id="prompter-now-state" class="state-pill state-stopped">Idle</span>
+            <span id="prompter-now-rem" class="prompter-rem">—</span>
+          </div>
+          <div id="prompter-now-name" class="prompter-now-name">No cue fired yet</div>
+          <div id="prompter-now-out" class="prompter-out"></div>
+          <div id="prompter-now-notes" class="prompter-notes"></div>
+        </div>
+
+        <!-- STANDBY Card -->
+        <div class="prompter-card prompter-standby">
+          <div class="prompter-card-head">
+            <span class="prompter-tag prompter-tag-standby">STANDBY (NEXT)</span>
+            <span id="prompter-sb-meta" class="prompter-sb-meta"></span>
+          </div>
+          <div id="prompter-sb-name" class="prompter-sb-name">—</div>
+          <div id="prompter-sb-trigger" class="prompter-sb-trigger">End of sequence</div>
+          <div id="prompter-sb-notes" class="prompter-notes"></div>
+        </div>
+
+        <!-- Giant GO + Transport -->
+        <button id="prompter-go-btn" type="button" class="btn-go-giant">
+          GO <span class="go-key-hint">Enter ⏎</span>
+        </button>
+
+        <div class="prompter-nav">
+          <button id="prompter-prev-btn" type="button" class="btn-transport">◀ Prev <kbd>↑</kbd></button>
+          <button id="prompter-next-btn" type="button" class="btn-transport">Next ▶ <kbd>↓</kbd></button>
+          <button id="prompter-reset-btn" type="button" class="btn-transport">⟲ Reset</button>
+          <button id="prompter-fadeall-btn" type="button" class="btn-panic">Fade All <kbd>Esc</kbd></button>
+        </div>
+
+        <!-- Compact FX Chips -->
+        <div id="prompter-fx" class="prompter-fx"></div>
+      </section>
+    </main>
+
     <!-- Bottom Now Playing & Help Strip -->
     <footer class="bottom-strip">
       <div class="now-playing">
@@ -151,12 +240,14 @@
           Keyboard Help
         </button>
         <div id="help-panel" class="help-panel hidden">
+          <span><kbd>Enter</kbd> GO</span>
+          <span><kbd>↑</kbd>/<kbd>↓</kbd> Standby</span>
           <span><kbd>Space</kbd> Toggle last music cue</span>
           <span><kbd>Esc</kbd> Fade out all</span>
           <span><kbd>Esc</kbd>×2 Hard stop</span>
           <span><kbd>Shift</kbd>+<kbd>Key</kbd> Stop that cue</span>
           <span><kbd>Key</kbd> Trigger cue / FX</span>
-          <span class="help-note">Assign key: click "Assign key", press any key (Esc cancels). Ctrl/Alt/Cmd shortcuts pass through.</span>
+          <span class="help-note">Ctrl/Cmd+K Soundcheck · Ctrl/Cmd+1 Deck · Ctrl/Cmd+2 GO</span>
         </div>
       </div>
     </footer>
@@ -177,6 +268,50 @@
       <div id="library-list" class="modal-body library-list"></div>
       <div class="modal-footer">
         Tip: Export shows to back them up or move them to another computer.
+      </div>
+    </div>
+  </div>
+
+  <!-- Soundcheck Toolkit Modal -->
+  <div id="soundcheck-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="sc-modal-title">
+    <div class="modal-panel modal-panel-md">
+      <div class="modal-header">
+        <h2 id="sc-modal-title">Soundcheck Toolkit</h2>
+        <button id="sc-close-btn" type="button" class="btn-small modal-close-btn" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body sc-body">
+        <div id="sc-status" class="sc-status">Idle — choose a signal &amp; speaker channel</div>
+
+        <div class="sc-section">
+          <div class="sc-label">Signal</div>
+          <div class="sc-btn-row">
+            <button id="sc-type-pink" type="button" class="sc-pill active">Pink Noise</button>
+            <button id="sc-type-tone" type="button" class="sc-pill">1 kHz Tone</button>
+          </div>
+        </div>
+
+        <div class="sc-section">
+          <div class="sc-label">Speaker Channel</div>
+          <div class="sc-btn-row sc-channel-row">
+            <button id="sc-ch-left" type="button" class="sc-ch-btn">◀ LEFT</button>
+            <button id="sc-ch-both" type="button" class="sc-ch-btn">BOTH</button>
+            <button id="sc-ch-right" type="button" class="sc-ch-btn">RIGHT ▶</button>
+            <button id="sc-ch-alt" type="button" class="sc-ch-btn">⇄ Alternate</button>
+          </div>
+        </div>
+
+        <div class="sc-section">
+          <div class="sc-label-row">
+            <label for="sc-level" class="sc-label">Level</label>
+            <span id="sc-level-val" class="ctrl-val">20%</span>
+          </div>
+          <input id="sc-level" type="range" min="0" max="1" step="0.01" value="0.2" class="sc-slider">
+        </div>
+
+        <button id="sc-stop-btn" type="button" class="btn-sc-stop">■ STOP TEST SIGNAL</button>
+      </div>
+      <div class="modal-footer">
+        Walk the room: the LEFT test must come out of the stage-left speaker (bypasses Master &amp; FX).
       </div>
     </div>
   </div>
@@ -203,6 +338,7 @@
   <!-- Classic scripts in dependency order (no ES modules for file:// compatibility) -->
   <script src="js/storage.js"></script>
   <script src="js/showfile.js"></script>
+  <script src="js/waveform.js"></script>
   <script src="js/audio-engine.js"></script>
   <script src="js/keyboard.js"></script>
   <script src="js/ui.js"></script>

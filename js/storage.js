@@ -269,22 +269,10 @@
           tx.objectStore(STORE_SHOWS).put(newShow);
           var cuesStore = tx.objectStore(STORE_CUES);
           origCues.forEach(function (c) {
-            var copy = {
+            var copy = Object.assign({}, c, {
               id: makeId(),
-              showId: newShowId,
-              type: c.type,
-              name: c.name,
-              fileName: c.fileName,
-              blob: c.blob,
-              key: c.key || null,
-              volume: typeof c.volume === 'number' ? c.volume : 1,
-              fadeIn: c.fadeIn !== undefined ? c.fadeIn : null,
-              fadeOut: c.fadeOut !== undefined ? c.fadeOut : null,
-              loop: !!c.loop,
-              mode: c.mode || 'oneshot',
-              duck: !!c.duck,
-              order: typeof c.order === 'number' ? c.order : 0
-            };
+              showId: newShowId
+            });
             cuesStore.put(copy);
           });
           tx.oncomplete = function () { resolve(newShow); };

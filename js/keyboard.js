@@ -5,6 +5,8 @@
   var handlers = null;
   var lastEscapeTime = 0;
 
+  var RESERVED = ['Space', 'Escape', 'Enter', 'NumpadEnter', 'ArrowUp', 'ArrowDown'];
+
   var SPECIAL_LABELS = {
     Space: 'Space',
     Escape: 'Esc',
@@ -90,7 +92,7 @@
     }, true);
 
     window.addEventListener('keydown', function (e) {
-      // Allow start overlay to intercept before anything else if configured
+      // Allow start overlay / modals to intercept before anything else if configured
       if (handlers.onAnyKeyDown && handlers.onAnyKeyDown(e) === true) {
         return;
       }
@@ -107,11 +109,11 @@
           e.preventDefault();
           return;
         }
-        if (e.code === 'Space') {
+        if (RESERVED.indexOf(e.code) !== -1) {
           e.preventDefault();
           e.stopPropagation();
           if (handlers.onReservedKey) {
-            handlers.onReservedKey('Space is reserved for toggling the active music cue');
+            handlers.onReservedKey(formatCode(e.code) + ' is reserved (GO / standby / toggle / stop)');
           }
           return;
         }
@@ -157,6 +159,25 @@
         return;
       }
 
+      // Reserved: Enter / NumpadEnter (Sequential GO)
+      if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+        e.preventDefault();
+        if (handlers.onGo) handlers.onGo();
+        return;
+      }
+
+      // Reserved: ArrowDown / ArrowUp (Standby next / prev)
+      if (e.code === 'ArrowDown') {
+        e.preventDefault();
+        if (handlers.onStandbyNext) handlers.onStandbyNext();
+        return;
+      }
+      if (e.code === 'ArrowUp') {
+        e.preventDefault();
+        if (handlers.onStandbyPrev) handlers.onStandbyPrev();
+        return;
+      }
+
       // Mapped keys (with Shift = stop that cue)
       if (handlers.onKey) {
         var handled = handlers.onKey(e.code, !!e.shiftKey);
@@ -172,6 +193,7 @@
     capture: capture,
     cancelCapture: cancelCapture,
     isCapturing: isCapturing,
-    formatCode: formatCode
+    formatCode: formatCode,
+    RESERVED: RESERVED
   };
 })();

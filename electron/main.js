@@ -98,10 +98,38 @@ function buildMenu() {
     ]
   });
 
+  // Cue menu (no accelerator on GO so Enter stays handled cleanly by the renderer)
+  template.push({
+    label: 'Cue',
+    submenu: [
+      {
+        label: 'GO (Fire Standby Cue)',
+        click: function () { runInPage('window.CueDeck && window.CueDeck.go()'); }
+      },
+      { type: 'separator' },
+      {
+        label: 'Soundcheck Toolkit…',
+        accelerator: 'CmdOrCtrl+K',
+        click: function () { runInPage('window.CueDeck && window.CueDeck.openSoundcheck()'); }
+      }
+    ]
+  });
+
   // Intentionally NO reload accelerators (no Ctrl+R / Cmd+R / F5) to protect live shows
   template.push({
     label: 'View',
     submenu: [
+      {
+        label: 'Deck View',
+        accelerator: 'CmdOrCtrl+1',
+        click: function () { runInPage("window.CueDeck && window.CueDeck.setView('deck')"); }
+      },
+      {
+        label: 'GO View (Teleprompter)',
+        accelerator: 'CmdOrCtrl+2',
+        click: function () { runInPage("window.CueDeck && window.CueDeck.setView('go')"); }
+      },
+      { type: 'separator' },
       { role: 'togglefullscreen' },
       { type: 'separator' },
       { role: 'zoomIn' },
@@ -235,13 +263,14 @@ function createWindow() {
             count: shows.length,
             opened1: a === t1.id,
             opened2: b === t2.id,
+            hasGo: typeof CueDeck.go === 'function',
             switcher: document.getElementById('show-switcher-btn').textContent.trim()
           };
         })()`;
         mainWindow.webContents.executeJavaScript(script, true).then(function (result) {
           console.log('SMOKE_RESULT ' + JSON.stringify(result) + ' ERRORS ' + JSON.stringify(errors));
           const ok = result && result.count >= 3 && result.opened1 && result.opened2 &&
-            result.switcher.indexOf('Theatre 2') !== -1 && errors.length === 0;
+            result.hasGo && result.switcher.indexOf('Theatre 2') !== -1 && errors.length === 0;
           app.exit(ok ? 0 : 1);
         }).catch(function (err) {
           console.log('SMOKE_RESULT null ERRORS ' + JSON.stringify(errors.concat([String(err)])));
